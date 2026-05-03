@@ -1,0 +1,151 @@
+#include <ESP8266WiFi.h>
+#include <ESP_Mail_Client.h>
+#include <SPI.h>
+#include <MFRC522.h>
+#include <time.h>
+
+// WiFi
+#define WIFI_SSID ""
+#define WIFI_PASSWORD ""
+
+// Email
+#define SMTP_HOST "smtp.gmail.com"
+#define SMTP_PORT 465
+
+#define AUTHOR_EMAIL ""
+#define AUTHOR_PASSWORD "Create an app password"
+#define RECIPIENT_EMAIL ""
+
+SMTPSession smtp;
+
+// RFID
+#define SS_PIN D2
+#define RST_PIN D1
+MFRC522 mfrc522(SS_PIN, RST_PIN);
+
+// Buzzer
+#define BUZZER D8
+
+// Authorized Card
+String validCard = "372ce1";
+
+// ================= Setup =================
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(BUZZER, OUTPUT);
+
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
+Serial.println("Connecting WiFi...");
+
+while (WiFi.status() != WL_CONNECTED) {
+  delay(500);
+  Serial.print(".");
+}
+
+Serial.println();
+Serial.println("WiFi Connected!");
+
+  configTime(6 * 3600, 0, "pool.ntp.org", "time.nist.gov");
+
+  SPI.begin();
+  mfrc522.PCD_Init();
+
+  Serial.println("Scan RFID card...");
+}
+
+// ================= Loop =================
+void loop() {
+
+  if (!mfrc522.PICC_IsNewCardPresent()) return;
+  if (!mfrc522.PICC_ReadCardSerial()) return;
+
+  String cardID = "";
+  for (byte i = 0; i < mfrc522.uid.size; i++) {
+    cardID += String(mfrc522.uid.uidByte[i], HEX);
+  }
+
+  Serial.println("Card ID: " + cardID);
+
+  if (cardID == validCard) {
+    Serial.println("Access Granted ✅");
+
+    beepSuccess();
+
+    sendEmail(cardID, "AUTHORIZED");
+
+    delay(5000);
+
+  } else {
+    Serial.println("Access Denied ❌");
+
+    beepError();
+    delay(500);
+
+    sendEmail(cardID, "UNAUTHORIZED");
+  }
+
+  delay(2000);
+}
+
+// ================= Buzzer Sounds =================
+void beepSuccess() {
+  digitalWrite(BUZZER, LOW);
+}
+
+void beepError() {
+  for (int i = 0; i < 5; i++) {
+    digitalWrite(BUZZER, HIGH);
+    delay(200);
+    digitalWrite(BUZZER, LOW);
+    delay(200);
+  }
+}
+
+// ================= Time =================
+String getTime() {
+  time_t now = time(nullptr);
+  struct tm* timeinfo = localtime(&now);
+
+  char buffer[30];
+  strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S", timeinfo);
+
+  return String(buffer);
+}
+
+// ================= Email =================
+void sendEmail(String cardID, String status) {
+
+  SMTP_Message message;
+
+  message.sender.name = "RFID Security";
+  message.sender.email = AUTHOR_EMAIL;
+  message.subject = "RFID Alert";
+
+  message.addRecipient("User", RECIPIENT_EMAIL);
+
+  String msg = "Card ID: " + cardID + "\n";
+  msg += "Status: " + status + "\n";
+  msg += "Time: " + getTime();
+
+  message.text.content = msg;
+
+  ESP_Mail_Session session;
+  session.server.host_name = SMTP_HOST;
+  session.server.port = SMTP_PORT;
+
+  session.login.email = AUTHOR_EMAIL;
+  session.login.password = AUTHOR_PASSWORD;
+
+  if (!smtp.connect(&session)) {
+    Serial.println("SMTP failed");
+    return;
+  }
+
+  if (!MailClient.sendMail(&smtp, &message)) {
+    Serial.println("Email Failed: " + smtp.errorReason());
+  } else {
+    Serial.println("Email Sent ✅");
+  }
+}
